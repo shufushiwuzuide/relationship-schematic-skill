@@ -46,9 +46,9 @@ import sys
 import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from schematic_lib import load_symbols, sanitize_id, wrap_label, est_text_width  # noqa: E402
-from make_schematic import (  # keep in sync with the renderer  # noqa: E402
+from schematic_lib import (  # noqa: E402
     C_SUB, C_TEXT, F_ELABEL, F_LABEL, F_SUB, FONT_STACK, PAD_X, PAD_Y,
+    est_text_width, load_symbols, sanitize_id, wrap_label,
 )
 
 AXIS_RE = re.compile(r"M\s*(-?[\d.]+),(-?[\d.]+)\s+(-?[\d.]+),(-?[\d.]+)")
@@ -372,6 +372,31 @@ OPS = {
     "set_title": op_set_title,
 }
 
+# required keys per op, used to turn a wrong/missing key into a structured
+# refuse + usage hint instead of a bare KeyError traceback.
+OP_KEYS = {
+    "relabel_node": ["id", "label"],
+    "set_node_color": ["id", "color"],
+    "set_edge_type": ["id", "type"],
+    "set_edge_label": ["id", "label"],
+    "set_title": ["text"],
+    "delete_element": ["id"],
+}
+
+
+def _run_op(name, op, symbols, rows, fn):
+    """Run one op, converting a missing/wrong key into a structured refuse."""
+    try:
+        fn()
+    except KeyError as e:
+        rows.append({"op": name, "id": op.get("id"),
+                     "status": "refused",
+                     "detail": f"missing key {e.args[0]!r}; this op needs keys: "
+                               f"{OP_KEYS.get(name, ['id'])}"})
+    except (TypeError, ValueError) as e:
+        rows.append({"op": name, "id": op.get("id"), "status": "failed",
+                     "detail": f"bad value: {type(e).__name__}: {e}"})
+
 
 def apply_edits(svg_path, edits, out_path):
     parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
@@ -395,7 +420,7 @@ def apply_edits(svg_path, edits, out_path):
                          "detail": "every op needs a 'reason' for the edit log"})
             continue
         if name == "delete_element":
-            op_delete_element(root, op, symbols, rows, pmap)
+            _run_op(name, op, symbols, rows, lambda: op_delete_element(root, op, symbols, rows, pmap))
         elif name == "set_edge_direction":
             rows.append({"op": name, "id": op.get("id"), "status": "refused",
                          "detail": "REFUSED BY DESIGN: arrow geometry is derived "
@@ -404,7 +429,7 @@ def apply_edits(svg_path, edits, out_path):
                                    "lying arrow. Edit model.json and re-render "
                                    "with make_schematic.py instead."})
         elif name in OPS:
-            OPS[name](root, op, symbols, rows)
+            _run_op(name, op, symbols, rows, lambda: OPS[name](root, op, symbols, rows))
         else:
             rows.append({"op": name, "id": op.get("id"), "status": "refused",
                          "detail": f"unknown op; valid: {sorted(OPS)} + delete_element"})
