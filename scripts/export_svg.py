@@ -8,6 +8,7 @@ recorded, never silently skipped:
        PIL fallback rasteriser (draws boxes/lines/text with DejaVuSans; markers
        become arrow-like tapered strokes; diagonal/curved edges may look rough)
   PDF: cairosvg -> Edge headless print-to-pdf -> Chrome headless print-to-pdf
+       -> matplotlib raster PDF (embeds the rendered PNG as a last resort)
 
 The PIL fallback exists because 'import cairosvg' can succeed while the native
 cairo DLL is missing (real failure observed: OSError "no library called
@@ -450,7 +451,30 @@ def _browser_pdf(browser_key, svg_path, pdf_path):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def export_pdf(svg_path, pdf_path):
+def _matplotlib_pdf(svg_path, png_path, pdf_path):
+    """Last-resort fallback: embed a rendered PNG into a valid PDF page.
+
+    Produces a raster (non-vector) PDF so that a PDF deliverable exists even
+    when every vector backend is unavailable. The page size matches the SVG
+    aspect ratio and the 300-dpi raster is placed edge-to-edge.
+    """
+    from PIL import Image
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    img = Image.open(png_path)
+    dpi = 300
+    fig_w, fig_h = img.size[0] / dpi, img.size[1] / dpi
+    fig, ax = plt.subplots(figsize=(fig_w, fig_h), dpi=dpi)
+    ax.imshow(img, extent=[0, fig_w, 0, fig_h], aspect="auto")
+    ax.set_axis_off()
+    fig.subplots_adjust(left=0, right=1, top=1, bottom=0)
+    fig.savefig(pdf_path, format="pdf", dpi=dpi)
+    plt.close(fig)
+    return "matplotlib-raster-pdf"
+
+
+def export_pdf(svg_path, pdf_path, png_path=None):
     attempts = []
     for name, fn in (
         ("cairosvg", lambda: _try_cairosvg_pdf(svg_path, pdf_path)),
@@ -463,6 +487,17 @@ def export_pdf(svg_path, pdf_path):
             return {"backend": backend, "attempts": attempts}, None
         except Exception as e:
             attempts.append({"backend": name, "result": "fail",
+                             "error": f"{type(e).__name__}: {e}"[:300]})
+    # last-resort: raster PDF from the already-rendered PNG
+    if png_path and os.path.isfile(png_path):
+        try:
+            backend = _matplotlib_pdf(svg_path, png_path, pdf_path)
+            attempts.append({"backend": "matplotlib-raster-pdf", "result": "ok",
+                             "note": "raster PDF (embedded PNG); vector backends "
+                                     "unavailable"})
+            return {"backend": backend, "attempts": attempts}, None
+        except Exception as e:
+            attempts.append({"backend": "matplotlib-raster-pdf", "result": "fail",
                              "error": f"{type(e).__name__}: {e}"[:300]})
     return None, {"error": "all PDF backends failed", "attempts": attempts}
 
@@ -555,7 +590,7 @@ def main():
 
     if args.pdf:
         pdf_path = os.path.join(args.outdir, f"{stem}.pdf")
-        pdf_info, pdf_err = export_pdf(args.svg, pdf_path)
+        pdf_info, pdf_err = export_pdf(args.svg, pdf_path, png_path=png_path)
         if pdf_info:
             chk = check_pdf(pdf_path, args.svg)
             chk["backend"] = pdf_info["backend"]
