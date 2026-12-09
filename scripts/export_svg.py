@@ -5,20 +5,20 @@ journal-compliance checks on the exports.
 Backends are tried in order and the FIRST that works is used; every failure is
 recorded, never silently skipped:
   PNG: cairosvg -> Edge headless screenshot -> Chrome headless screenshot ->
-       PIL fallback rasteriser (draws boxes/lines/text with DejaVuSans; markers
-       become arrow-like tapered strokes; diagonal/curved edges may look rough)
+       matplotlib native renderer -> PIL fallback rasteriser
   PDF: cairosvg -> Edge headless print-to-pdf -> Chrome headless print-to-pdf
-       -> matplotlib raster PDF (embeds the rendered PNG as a last resort)
+       -> matplotlib native renderer (true vector PDF, selectable text)
 
-The PIL fallback exists because 'import cairosvg' can succeed while the native
-cairo DLL is missing (real failure observed: OSError "no library called
-'cairo-2' was found" on a Windows host). The headless-browser backends need the
-SVG embedded in an HTML wrapper so the viewport size is honoured.
+The matplotlib renderer draws the SVG geometry natively (not pixel-copying),
+so dashed relation lines stay dashed along cubic edges, CJK text uses a real
+font when available, and the PDF is genuine vector with selectable text. The
+PIL fallback is kept only as a last resort when matplotlib itself is absent.
 
 Compliance checks on the PNG: resolution >= 300 dpi target, pure white
-background, no fully-transparent pixels; on the PDF: valid header, page size
-matches the SVG aspect ratio, text is embedded (bytes present between
-stream/endstream).
+background (four corners), no fully-transparent pixels; on the PDF: valid
+header, page size matches the SVG aspect ratio, and selectable text (fonts /
+text operators) is present - a raster-only PDF is reported as a failure, not
+a pass.
 
 Output report (JSON on stdout) lists every artifact with format, size, dpi,
 backend and backend notes - this goes straight into result.json.
@@ -213,6 +213,28 @@ def _font_path():
     return ImageFont.load_default()
 
 
+def _find_cjk_font():
+    """Return a matplotlib font family name that has CJK glyphs, or None."""
+    import matplotlib
+    from matplotlib import font_manager
+    preferred = [
+        "Noto Sans CJK SC", "Noto Sans CJK JP", "Noto Sans CJK", "Noto Sans SC",
+        "Source Han Sans SC", "Source Han Sans CN", "WenQuanYi Zen Hei",
+        "WenQuanYi Micro Hei", "Microsoft YaHei", "SimHei", "PingFang SC",
+        "Heiti SC", "Hiragino Sans GB", "Droid Sans Fallback",
+        "AR PL UMing CN", "SimSun",
+    ]
+    names = {f.name for f in font_manager.fontManager.ttflist}
+    for n in preferred:
+        if n in names:
+            return n
+    for n in sorted(names):
+        if any(k in n for k in ("CJK", "Hei", "Song", "Ming", "Han",
+                                "WenQuanYi", "YaHei")):
+            return n
+    return None
+
+
 def _pil_png(svg_path, png_path, scale):
     """Deterministic PIL fallback rasteriser for OUR svg profile (rects,
     paths with M/L/C + markers, texts). Markers drawn as tapered strokes;
@@ -382,6 +404,176 @@ def _pil_png(svg_path, png_path, scale):
     return "pil-fallback", notes
 
 
+_PT = 72.0 / 96.0  # SVG user units -> PostScript points
+
+
+def _ml_render(svg_path, out_path, fmt="png", dpi=300):
+    """Draw our SVG profile natively with matplotlib (deterministic fallback).
+
+    Unlike the PIL pixel-copy rasteriser this keeps dashed relation lines
+    dashed along cubic edges, renders CJK text with a real font, and for
+    fmt='pdf' emits a true vector PDF with selectable text (pdf.fonttype=42).
+    Returns (backend, notes).
+    """
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.patches import FancyBboxPatch, Polygon
+
+    root = ET.parse(svg_path).getroot()
+    vw, vh, _ = svg_viewbox(svg_path)
+    notes = []
+    cjk = _find_cjk_font()
+    fam = [cjk, "DejaVu Sans"] if cjk else ["DejaVu Sans"]
+    if not cjk:
+        notes.append("no CJK font found; CJK labels may render as boxes")
+
+    fig = plt.figure(figsize=(vw / 96.0, vh / 96.0), dpi=dpi)
+    ax = fig.add_axes([0, 0, 1, 1])
+    ax.set_xlim(0, vw)
+    ax.set_ylim(vh, 0)  # SVG y grows downward; figure size keeps 96 units/inch
+    ax.axis("off")
+
+    EDGE = "#1F2933"
+
+    def col(v):
+        return v if isinstance(v, str) and v.startswith("#") and len(v) == 7 else "#000000"
+
+    def dash_cycle(dasharray):
+        """Return a matplotlib linestyle: 'solid' or (0, (on_pt, off_pt, ...))."""
+        if dasharray:
+            parts = [float(x) for x in dasharray.replace(",", " ").split()]
+            if len(parts) >= 2 and parts[0] > 0:
+                return (0, tuple(v * _PT for v in parts))
+        return "solid"
+
+    def draw_arrow(x1, y1, x2, y2, sw, marker):
+        import numpy as np
+        ang = np.arctan2(y2 - y1, x2 - x1)
+        size = max(8.0, sw * 6.0)
+        if marker == "mk-arrow":
+            tip = (x2, y2)
+            b1 = (x2 - size * np.cos(ang - 0.42), y2 - size * np.sin(ang - 0.42))
+            b2 = (x2 - size * np.cos(ang + 0.42), y2 - size * np.sin(ang + 0.42))
+            ax.add_patch(Polygon([tip, b1, b2], closed=True, facecolor=EDGE,
+                                 edgecolor="none", zorder=10))
+        elif marker == "mk-bar":
+            ox, oy = -np.sin(ang), np.cos(ang)
+            half = size * 0.6
+            ax.plot([x2 + ox * half, x2 - ox * half],
+                    [y2 + oy * half, y2 - oy * half],
+                    color=EDGE, lw=sw * 1.7, solid_capstyle="round", zorder=10)
+
+    def parse_path(d):
+        pts = []
+        cur = None
+        start = None
+        for cmd, args in re.findall(r"([MLCZmlcz])\s*([^MLCZmlcz]*)", d):
+            nums = [float(x) for x in re.findall(r"[-+0-9.eE]+", args)]
+            u = cmd.upper()
+            if u == "M":
+                cur = (nums[0], nums[1]); start = cur; pts.append(cur)
+            elif u == "L":
+                cur = (nums[0], nums[1]); pts.append(cur)
+            elif u == "C":
+                p0 = cur
+                p1 = (nums[0], nums[1]); p2 = (nums[2], nums[3]); p3 = (nums[4], nums[5])
+                for i in range(1, 17):
+                    t = i / 16.0; mt = 1 - t
+                    b = (mt ** 3 * p0[0] + 3 * mt ** 2 * t * p1[0]
+                         + 3 * mt * t ** 2 * p2[0] + t ** 3 * p3[0],
+                         mt ** 3 * p0[1] + 3 * mt ** 2 * t * p1[1]
+                         + 3 * mt * t ** 2 * p2[1] + t ** 3 * p3[1])
+                    pts.append(b)
+                cur = p3
+            elif u == "Z" and start is not None:
+                cur = start; pts.append(start)
+        return pts
+
+    def walk(el):
+        if not is_element(el):
+            return
+        tag = local(el)
+        if tag == "g":
+            for c in el:
+                walk(c)
+            return
+        if tag == "rect":
+            if el.get("fill") in (None, "none"):
+                return
+            x = float(el.get("x", 0)); y = float(el.get("y", 0))
+            w = float(el.get("width", 0)); h = float(el.get("height", 0))
+            rx = float(el.get("rx") or 0)
+            fc = col(el.get("fill"))
+            ec = col(el.get("stroke")) if el.get("stroke") not in (None, "none") else "none"
+            lw = float(el.get("stroke-width", 1)) * _PT
+            alpha = float(el.get("fill-opacity", 1))
+            if rx > 0:
+                patch = FancyBboxPatch((x, y), w, h,
+                                       boxstyle=f"round,pad=0,rounding_size={rx}",
+                                       facecolor=fc, edgecolor=ec, linewidth=lw,
+                                       alpha=alpha)
+            else:
+                patch = plt.Rectangle((x, y), w, h, facecolor=fc, edgecolor=ec,
+                                      linewidth=lw, alpha=alpha)
+            ax.add_patch(patch)
+            return
+        if tag == "line":
+            if el.get("stroke") in (None, "none"):
+                return
+            x1 = float(el.get("x1", 0)); y1 = float(el.get("y1", 0))
+            x2 = float(el.get("x2", 0)); y2 = float(el.get("y2", 0))
+            sw = float(el.get("stroke-width", 1))
+            ax.plot([x1, x2], [y1, y2], color=col(el.get("stroke")),
+                    lw=sw * _PT, linestyle=dash_cycle(el.get("stroke-dasharray")),
+                    solid_capstyle="round", zorder=5)
+            mk = re.search(r"#(mk-[\w-]+)", el.get("marker-end") or "")
+            if mk:
+                draw_arrow(x1, y1, x2, y2, sw, mk.group(1))
+            return
+        if tag == "path":
+            if el.get("stroke") in (None, "none"):
+                return
+            pts = parse_path(el.get("d") or "")
+            if len(pts) < 2:
+                return
+            sw = float(el.get("stroke-width", 1))
+            xs = [p[0] for p in pts]; ys = [p[1] for p in pts]
+            ax.plot(xs, ys, color=col(el.get("stroke")), lw=sw * _PT,
+                    linestyle=dash_cycle(el.get("stroke-dasharray")),
+                    solid_capstyle="round", zorder=5)
+            mk = re.search(r"#(mk-[\w-]+)", el.get("marker-end") or "")
+            if mk:
+                draw_arrow(xs[-2], ys[-2], xs[-1], ys[-1], sw, mk.group(1))
+            return
+        if tag == "text":
+            txt = (el.text or "").strip()
+            if not txt:
+                return
+            x = float(el.get("x", 0)); y = float(el.get("y", 0))
+            size = float(el.get("font-size", 12))
+            anchor = {"middle": "center", "end": "right"}.get(
+                el.get("text-anchor"), "left")
+            ax.text(x, y, txt, fontsize=size * _PT, color=col(el.get("fill")),
+                    ha=anchor, va="baseline", fontfamily=fam, zorder=20)
+            return
+        if tag in ("circle", "ellipse", "polygon", "polyline", "image", "use"):
+            notes.append(f"<{tag}> approximated/skipped by matplotlib renderer")
+
+    for c in root:
+        walk(c)
+
+    if fmt == "pdf":
+        matplotlib.rcParams["pdf.fonttype"] = 42
+        fig.savefig(out_path, format="pdf", dpi=dpi)
+        backend = "matplotlib-vector"
+    else:
+        fig.savefig(out_path, format="png", dpi=dpi)
+        backend = "matplotlib"
+    plt.close(fig)
+    return backend, notes
+
+
 def export_png(svg_path, png_path, dpi=300):
     vw, vh, _ = svg_viewbox(svg_path)
     if not vw or not vh:
@@ -410,6 +602,7 @@ def export_png(svg_path, png_path, dpi=300):
         ("cairosvg", lambda: _try_cairosvg_png(svg_path, png_path, scale)),
         ("edge-headless", lambda: _browser_png("edge", svg_path, png_path, scale)),
         ("chrome-headless", lambda: _browser_png("chrome", svg_path, png_path, scale)),
+        ("matplotlib", lambda: _ml_render(svg_path, png_path, "png", dpi)[0]),
         ("pil-fallback", pil_attempt),
     ):
         backend, _ = attempt(name, fn)
@@ -451,27 +644,10 @@ def _browser_pdf(browser_key, svg_path, pdf_path):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def _matplotlib_pdf(svg_path, png_path, pdf_path):
-    """Last-resort fallback: embed a rendered PNG into a valid PDF page.
-
-    Produces a raster (non-vector) PDF so that a PDF deliverable exists even
-    when every vector backend is unavailable. The page size matches the SVG
-    aspect ratio and the 300-dpi raster is placed edge-to-edge.
-    """
-    from PIL import Image
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-    img = Image.open(png_path)
-    dpi = 300
-    fig_w, fig_h = img.size[0] / dpi, img.size[1] / dpi
-    fig, ax = plt.subplots(figsize=(fig_w, fig_h), dpi=dpi)
-    ax.imshow(img, extent=[0, fig_w, 0, fig_h], aspect="auto")
-    ax.set_axis_off()
-    fig.subplots_adjust(left=0, right=1, top=1, bottom=0)
-    fig.savefig(pdf_path, format="pdf", dpi=dpi)
-    plt.close(fig)
-    return "matplotlib-raster-pdf"
+def _ml_pdf(svg_path, pdf_path):
+    """Vector PDF via the matplotlib renderer (selectable text, real fonts)."""
+    backend, notes = _ml_render(svg_path, pdf_path, "pdf")
+    return backend, notes
 
 
 def export_pdf(svg_path, pdf_path, png_path=None):
@@ -488,17 +664,19 @@ def export_pdf(svg_path, pdf_path, png_path=None):
         except Exception as e:
             attempts.append({"backend": name, "result": "fail",
                              "error": f"{type(e).__name__}: {e}"[:300]})
-    # last-resort: raster PDF from the already-rendered PNG
-    if png_path and os.path.isfile(png_path):
-        try:
-            backend = _matplotlib_pdf(svg_path, png_path, pdf_path)
-            attempts.append({"backend": "matplotlib-raster-pdf", "result": "ok",
-                             "note": "raster PDF (embedded PNG); vector backends "
-                                     "unavailable"})
-            return {"backend": backend, "attempts": attempts}, None
-        except Exception as e:
-            attempts.append({"backend": "matplotlib-raster-pdf", "result": "fail",
-                             "error": f"{type(e).__name__}: {e}"[:300]})
+    # last-resort: vector PDF drawn natively by matplotlib
+    try:
+        backend, notes = _ml_pdf(svg_path, pdf_path)
+        attempts.append({"backend": "matplotlib-vector", "result": "ok",
+                         "note": "vector PDF drawn by matplotlib (cairosvg and "
+                                 "headless browsers unavailable)"})
+        info = {"backend": backend, "attempts": attempts}
+        if notes:
+            info["notes"] = notes
+        return info, None
+    except Exception as e:
+        attempts.append({"backend": "matplotlib-vector", "result": "fail",
+                         "error": f"{type(e).__name__}: {e}"[:300]})
     return None, {"error": "all PDF backends failed", "attempts": attempts}
 
 
@@ -517,11 +695,17 @@ def check_png(png_path, dpi):
     else:
         warns.append(f"long side {im.size[0]}px < {min_px}px (target 300dpi print)")
     im2 = im.convert("RGBA")
-    corner = im2.getpixel((2, 2))
-    if corner[:3] == (255, 255, 255):
-        ok.append("background is pure white at corner sample")
+    w, h = im2.size
+    corners = [(2, 2), (w - 3, 2), (2, h - 3), (w - 3, h - 3)]
+    bad = [c for c in corners if im2.getpixel(c)[:3] != (255, 255, 255)]
+    if not bad:
+        ok.append("background is pure white at all four corners")
     else:
-        warns.append(f"corner pixel {corner} is not pure white")
+        warns.append(f"corner pixels not pure white: {bad}")
+    if im.mode == "RGB":
+        ok.append(f"colour space RGB (no alpha/CMYK surprise)")
+    else:
+        warns.append(f"image mode is {im.mode}, expected RGB")
     rep["checks_pass"] = ok
     rep["checks_warn"] = warns
     rep["status"] = "warn" if warns else "pass"
@@ -548,15 +732,19 @@ def check_pdf(pdf_path, svg_path):
         else:
             fails.append(f"page aspect {ratio_pdf:.3f} != svg {ratio_svg:.3f}")
     else:
-        warns_ = "MediaBox not found (vector text may still be fine)"
-        ok.append(warns_)
-    has_text = b"stream" in body and b"endstream" in body and (
-        re.search(rb"/Type\s*/Page", body) is not None)
+        ok.append("MediaBox not found")
+    # honest vector-vs-raster detection: selectable text requires text-show
+    # operators (Tj/TJ) or embedded font objects, not merely image streams.
+    has_text = (b"Tj" in body) or (b"TJ" in body) or (b"/Font" in body)
+    has_image = (b"/Subtype /Image" in body) or (b"/Image" in body)
+    rep["vector_text"] = bool(has_text)
+    rep["raster_only"] = bool(has_image and not has_text)
     if has_text:
-        ok.append("page objects with content streams present (text drawn as "
-                  "vectors/paths, no rasterisation layer needed)")
+        ok.append("selectable text present (fonts embedded, vector text)")
+    elif has_image:
+        fails.append("PDF embeds only a raster image; text is NOT selectable")
     else:
-        fails.append("no page content streams found")
+        fails.append("no text operators or font objects found")
     rep["checks_pass"] = ok
     rep["checks_fail"] = fails
     rep["status"] = "fail" if fails else "pass"
