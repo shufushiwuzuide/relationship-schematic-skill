@@ -114,7 +114,7 @@ def main():
     # do not clobber progress
     if os.path.isfile(result_path) and not args.force:
         try:
-            with open(result_path, "r", encoding="utf-8") as f:
+            with open(result_path, "r", encoding="utf-8-sig") as f:
                 prev = json.load(f)
             if prev.get("status") not in (None, "running", "partial") or prev.get("artifacts"):
                 print(json.dumps({
