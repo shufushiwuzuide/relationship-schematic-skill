@@ -28,7 +28,7 @@ RELATION_TYPES_RANKED = {
 
 def load_symbols(path: str | None = None) -> dict:
     p = path or SYMBOLS_PATH
-    with open(p, "r", encoding="utf-8") as f:
+    with open(p, "r", encoding="utf-8-sig") as f:
         return json.load(f)
 
 
@@ -102,7 +102,7 @@ def _norm_evidence(ev) -> dict:
 
 
 def load_model(path: str) -> dict:
-    with open(path, "r", encoding="utf-8") as f:
+    with open(path, "r", encoding="utf-8-sig") as f:
         model = json.load(f)
     if not isinstance(model, dict):
         raise ValueError("model root must be a JSON object")
