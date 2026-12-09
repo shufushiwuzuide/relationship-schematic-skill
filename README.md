@@ -53,8 +53,6 @@ scripts/
   export_svg.py               # PNG/PDF export, backend fallback, compliance checks
   check_result.py             # result.json vs. case output_contract validation
   smoke_test.py               # end-to-end self-check on the bundled examples
-  render_preview.py           # generic pptx->PDF preview utility (inherited from the
-                              # shared skeleton; not used by this skill's SVG chain)
 symbols/symbols.json          # machine-readable semantic symbol library
 references/
   model-schema.md             # figure model JSON schema + finding codes
