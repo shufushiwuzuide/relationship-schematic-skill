@@ -23,31 +23,12 @@ from xml.sax.saxutils import escape, quoteattr
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from schematic_lib import (  # noqa: E402
-    RELATION_TYPES_RANKED, check_model, est_text_width, fmt_float,
-    load_model, load_symbols, sanitize_id, wrap_label,
+    ARROW_SHORTEN, C_EDGE, C_GROUP_LABEL, C_SUB, C_TEXT, F_ELABEL, F_GLABEL,
+    F_LABEL, F_LEGEND, F_SUB, F_TITLE, FONT_STACK, GENERATOR, MARGIN,
+    NODE_HGAP, NODE_MAX_W, PAD_X, PAD_Y, RANK_VGAP, RELATION_TYPES_RANKED,
+    check_model, est_text_width, fmt_float, load_model, load_symbols,
+    sanitize_id, wrap_label,
 )
-
-GENERATOR = "relationship-schematic make_schematic 1.1"
-
-FONT_STACK = "Helvetica, Arial, 'DejaVu Sans', sans-serif"
-C_TEXT = "#1F2933"
-C_SUB = "#6B7280"
-C_EDGE = "#1F2933"
-C_GROUP_LABEL = "#4B5563"
-
-F_TITLE = 19.0
-F_LABEL = 15.0
-F_SUB = 10.5
-F_ELABEL = 11.5
-F_LEGEND = 12.5
-F_GLABEL = 11.5
-
-PAD_X, PAD_Y = 16.0, 11.0
-RANK_VGAP = 80.0
-NODE_HGAP = 46.0
-MARGIN = 44.0
-NODE_MAX_W = 260.0
-ARROW_SHORTEN = 11.0
 
 
 class Box:
@@ -395,6 +376,16 @@ def generate(model, symbols, out_path, warnings):
         n.y += dy
     for b in group_boxes.values():
         b.y += dy
+    # center the diagram content horizontally when the canvas is wider than it
+    content_span = content_w + 2 * MARGIN
+    if width > content_span + 1e-6:
+        dx = (width - content_span) / 2
+        for n in nodes.values():
+            n.x += dx
+        for b in group_boxes.values():
+            b.x += dx
+    else:
+        dx = 0.0
 
     s = []
     s.append(f'<?xml version="1.0" encoding="UTF-8"?>')
@@ -584,7 +575,8 @@ def generate(model, symbols, out_path, warnings):
         legend_extra_counter = [0]
         s.append('<g id="legend">')
         for row in leg_rows:
-            lx = MARGIN
+            row_w = sum(w for _, _, w in row) - leg_gap
+            lx = MARGIN + (avail - row_w) / 2
             for t, text, w in row:
                 extra_i = legend_extra_counter[0]
                 legend_extra_counter[0] += 1
