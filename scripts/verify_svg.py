@@ -41,8 +41,10 @@ import sys
 import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from schematic_lib import est_text_width, load_model, load_symbols, sanitize_id  # noqa: E402
-from make_schematic import F_LABEL, PAD_X, GENERATOR  # keep in sync with renderer  # noqa: E402
+from schematic_lib import (  # noqa: E402
+    F_LABEL, GENERATOR, PAD_X, est_text_width, load_model, load_symbols,
+    sanitize_id,
+)
 
 TOL = 0.75  # geometry tolerance in svg user units
 
