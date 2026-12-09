@@ -62,7 +62,9 @@ python /skills/weekly-skill/scripts/parse_sources.py --input <材料文件或目
 （文件 + 页/节/行）随之确定——没有定位的引文不算证据。
 
 **异常处置**：PDF 文字极少（扫描件）→ 记 `uncertainty`，容器有 ocr-tool 就
-OCR 后重跑解析；某文件 `status: "error"` → 不编造其内容，缺口进 `uncertainty`。
+OCR 后重跑解析；某文件 `status: "error"` → 改用容器 pdf-text-tool 直接抽文本
+（`pdftotext <file> -`），引文照常逐字复制 + 页定位；仍失败才把缺口记
+`uncertainty`（绝不编造其内容）。
 
 ## Step 3 — 实体关系表（Agent 亲自）
 
@@ -88,8 +90,11 @@ OCR 后重跑解析；某文件 `status: "error"` → 不编造其内容，缺�
 - **包含句**（"X complex consists of A, B, C"）→ 组 + 成员 + `contains` 关系。
 - **时序**（"first … then …"）→ `precedes` 带步骤标。
 - **无引文的关系** → 不进表（画时会被拒）。
-- 案例要**统计图表**（数值轴/误差棒）→ 超出本技能核心：交付能用的部分（实体
-  表、数据→图例映射纪律）并标 partial + 原因。
+- 案例给**数据表/图表源数据** → 数据→图例映射是本课题核心（评分方向 4）：图例
+  项、配色、标记形状与表列分类和数值**逐项对应**，分类数目一致；数值进 label
+  逐字保真。改数据 = 改 model.json 的 label/成员后重渲染，不是手改图。
+- 只有**数值轴/误差棒/统计方法计算**才降级 partial：交付实体表、数据→图例映射
+  纪律和可编辑源，其余 null + 原因。
 
 深挖抽取判据与场景（生成/编辑/混合材料）时读
 /skills/weekly-skill/references/scenario-playbooks.md。
@@ -195,6 +200,18 @@ python /skills/weekly-skill/scripts/check_result.py \
    不重路由 = 画一条撒谎的箭头）。从 SVG 的 data 属性重建/扩展 model.json，改
    模型重渲染重核对。
 4. 外来 SVG（无 data 属性）→ 从源材料重建模型重渲染，不手改；记 `change_records`。
+
+**edits JSON 的 op 键名**（键名写错会被结构化拒绝并提示，不是裸崩）：
+`{"ops":[{"op": ..., "id": "<node-*/edge-* id 或实体/关系 id>", "reason": "..."}]}`
+
+| op | 需要的键 | 效果 |
+|-|-|-|
+| `relabel_node` | `id`, `label` | 原地改节点标签 |
+| `set_node_color` | `id`, `color` | 原地改节点填充色 |
+| `set_edge_type` | `id`, `type` | 改边类型（重配标记） |
+| `set_edge_label` | `id`, `label` | 在边轴中点加/改标签 |
+| `set_title` | `text` | 改标题 |
+| `delete_element` | `id` | 删无依赖元素（有边指向的节点拒绝） |
 
 ## 失败处置速查
 
