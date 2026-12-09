@@ -251,15 +251,26 @@ def build_group_boxes(model, nodes, warnings):
 # --------------------------------------------------------------- edge paths
 
 def attach_points(src: Box, dst: Box):
-    """Choose border attachment points based on relative position."""
+    """Choose border attachment points based on relative position.
+
+    For vertical-ish edges the landing point is spread across the target's
+    facing edge by the source's horizontal offset, so several edges converging
+    on the same box do not stack their arrowheads on one vertex.
+    """
     if abs(dst.cy - src.cy) < 24 and dst.cx != src.cx:
         # side-by-side
         if dst.cx > src.cx:
             return (src.x + src.w, src.cy), (dst.x, dst.cy)
         return (src.x, src.cy), (dst.x + dst.w, dst.cy)
+    span = max(0.0, dst.w / 2 - 12.0)
+    off = src.cx - dst.cx
+    k = 0.0
+    if span > 0:
+        k = max(-1.0, min(1.0, off / max(dst.w, 1.0)))
+    tx = dst.cx + k * span
     if dst.cy > src.cy:
-        return (src.cx, src.y + src.h), (dst.cx, dst.y)
-    return (src.cx, src.y), (dst.cx, dst.y + dst.h)
+        return (src.cx, src.y + src.h), (tx, dst.y)
+    return (src.cx, src.y), (tx, dst.y + dst.h)
 
 
 def shorten(p0, p1, amount):
