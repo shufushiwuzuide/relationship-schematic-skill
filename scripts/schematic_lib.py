@@ -23,6 +23,27 @@ RELATION_TYPES_RANKED = {
     "activates", "inhibits", "modifies", "transports", "indirect", "precedes"
 }
 
+# Shared rendering constants: single source of truth for make_schematic.py,
+# verify_svg.py and edit_svg.py so they cannot drift apart.
+GENERATOR = "relationship-schematic make_schematic 1.1"
+FONT_STACK = "Helvetica, Arial, 'DejaVu Sans', sans-serif"
+C_TEXT = "#1F2933"
+C_SUB = "#6B7280"
+C_EDGE = "#1F2933"
+C_GROUP_LABEL = "#4B5563"
+F_TITLE = 19.0
+F_LABEL = 15.0
+F_SUB = 10.5
+F_ELABEL = 11.5
+F_LEGEND = 12.5
+F_GLABEL = 11.5
+PAD_X, PAD_Y = 16.0, 11.0
+RANK_VGAP = 80.0
+NODE_HGAP = 46.0
+MARGIN = 44.0
+NODE_MAX_W = 260.0
+ARROW_SHORTEN = 11.0
+
 
 # ---------------------------------------------------------------- utilities
 
@@ -63,7 +84,9 @@ def est_text_width(text: str, font_size: float, bold: bool = False) -> float:
 
 
 def wrap_label(label: str, max_width: float, font_size: float) -> list[str]:
-    """Greedy wrap of a label so each line fits max_width; honours explicit \n."""
+    """Greedy wrap of a label so each line fits max_width; honours explicit
+    \\n and breaks a single too-long token (a CJK run or long identifier with
+    no spaces) by character so labels always fit their box."""
     out: list[str] = []
     for para in label.split("\n"):
         if not para:
@@ -71,6 +94,18 @@ def wrap_label(label: str, max_width: float, font_size: float) -> list[str]:
             continue
         line = ""
         for word in para.split(" "):
+            if not word:
+                continue
+            if est_text_width(word, font_size) > max_width and len(word) > 1:
+                # character-level break for a token wider than the box
+                for ch in word:
+                    cand = ch if not line else line + ch
+                    if line and est_text_width(cand, font_size) > max_width:
+                        out.append(line)
+                        line = ch
+                    else:
+                        line = cand
+                continue
             cand = word if not line else line + " " + word
             if est_text_width(cand, font_size) <= max_width or not line:
                 line = cand
