@@ -265,7 +265,7 @@ def parse_one(path, max_pages):
                           "note": "image asset — usable as a figure if the "
                                   "outline binds it to a page"})
         elif kind == "json":
-            with open(path, "r", encoding="utf-8") as f:
+            with open(path, "r", encoding="utf-8-sig") as f:
                 entry.update({"status": "ok", "payload": json.load(f)})
         else:
             entry.update({"status": "warning",
