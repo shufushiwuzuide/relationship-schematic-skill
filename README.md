@@ -52,6 +52,7 @@ scripts/
   edit_svg.py                 # source-preserving local edits with preservation proof
   export_svg.py               # PNG/PDF export, backend fallback, compliance checks
   check_result.py             # result.json vs. case output_contract validation
+  smoke_test.py               # end-to-end self-check on the bundled examples
   render_preview.py           # generic pptx->PDF preview utility (inherited from the
                               # shared skeleton; not used by this skill's SVG chain)
 symbols/symbols.json          # machine-readable semantic symbol library
@@ -69,9 +70,9 @@ GITHUB_URL.txt
 - Python 3.9+ (standard library only for the core chain: check/render/verify/edit).
 - For export, ONE of: `cairosvg` (with a working cairo), Microsoft Edge or
   Google Chrome (headless; auto-detected at standard Windows/macOS/Linux
-  paths and on `PATH`), or Pillow + matplotlib fonts (a built-in fallback
-  rasteriser for PNG; PDF then requires a browser). Every backend failure is
-  recorded, never skipped.
+  paths and on `PATH`), or `matplotlib` (a built-in native renderer that
+  keeps dashes and CJK text and emits a true vector PDF with selectable
+  text). Every backend failure is recorded, never skipped.
 - No network access needed. No installation step: run the scripts in place.
 
 ## Quick start (2 minutes)
@@ -81,6 +82,7 @@ python scripts/model_check.py examples/tankyrase-axin/model.json
 python scripts/make_schematic.py examples/tankyrase-axin/model.json -o fig.svg
 python scripts/verify_svg.py examples/tankyrase-axin/model.json fig.svg
 python scripts/export_svg.py fig.svg -o exports --pdf
+python scripts/smoke_test.py      # run the whole chain on every bundled example
 ```
 
 Open `exports/fig_300dpi.png` and `fig.svg` (any text editor or Inkscape:
@@ -98,9 +100,9 @@ how to handle ambiguity, unknown directions and edit requests.
 - Layout is automatic (longest-path layering + barycentre ordering); very
   dense graphs (>40 relations) may produce long edges — widen
   `canvas_width` or split into sub-figures via groups.
-- The PIL fallback rasteriser handles this skill's SVG profile (rects,
-  M/L/C paths, markers, text); exotic SVG features from other tools are
-  flagged, not drawn.
+- The built-in matplotlib renderer (and the older PIL rasteriser it supersedes)
+  handles this skill's SVG profile (rects, M/L/C paths, markers, text); exotic
+  SVG features from other tools are flagged, not drawn.
 - Colour is decorative grouping only; all semantics live on edge tokens
   (line style, arrow vs bar), so grayscale printing loses nothing.
 - Statistical charts (values, axes, error bars) are out of scope by design.
