@@ -477,7 +477,7 @@ def main():
 
     try:
         raw = sys.stdin.read() if args.edits == "-" else open(
-            args.edits, "r", encoding="utf-8").read()
+            args.edits, "r", encoding="utf-8-sig").read()
         edits = json.loads(raw)
         if not isinstance(edits, dict):
             raise ValueError("edits root must be an object like {\"ops\": [...]}")
